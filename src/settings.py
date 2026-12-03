@@ -35,12 +35,14 @@ cors_origins_list: list[str] = (
 # MongoDB
 MONGODB_URI: str = os.getenv(
     "MONGODB_URI",
-    "mongodb+srv://joedharsic07:joedharsic@cluster0.rxxwl.mongodb.net/",
+    "",
 )
-MONGODB_DB_NAME: str = os.getenv("MONGODB_DB_NAME", "hr_hub")
+MONGODB_DB_NAME: str = os.getenv("MONGODB_DB_NAME", "hrhubmaster")
+MONGODB_MASTER_DB: str = os.getenv("MONGODB_MASTER_DB", "hrhubmaster")
+MONGODB_USER_DB_PREFIX: str = os.getenv("MONGODB_USER_DB_PREFIX", "hrhub")
 
 # Security & JWT
-SECRET_KEY: str = os.getenv("SECRET_KEY", "")
+SECRET_KEY: str = os.getenv("SECRET_KEY", "3f72e7090bf83ebaa08f5c7c094a20b6fb3a89584555b6748436dfb1793be0c8")
 JWT_ALGORITHM: str = os.getenv("JWT_ALGORITHM", "HS256")
 JWT_ISSUER: str = os.getenv("JWT_ISSUER", "hr-hub-backend")
 ACCESS_TOKEN_EXPIRE_DAYS: int = _get_int("ACCESS_TOKEN_EXPIRE_DAYS", 14)

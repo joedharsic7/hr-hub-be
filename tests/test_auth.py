@@ -1015,14 +1015,17 @@ class StatefulJWTAuthTests(unittest.IsolatedAsyncioTestCase):
 
         emp3 = await asgi_request(
             "POST",
-            "/api/v1/register/",
+            "/api/v1/create-user/",
             json_body={
-                "name": "Dev Two",
                 "email": "dev2@zohotech.example",
+                "first_name": "Dev",
+                "last_name": "Two",
+                "role": "user",
+                "designation": "Engineer",
+                "date_of_joining": "2026-12-01",
                 "password": "Password123!",
-                "confirm_password": "Password123!",
-                "url_identifier": url_id,
             },
+            headers={"Authorization": f"Bearer {sa_login['access_token']}"},
         )
         self.assertEqual(emp3.status_code, 201, emp3.body.decode("utf-8"))
         self.assertEqual(emp3.json()["user"]["employee_id"], "ZT0003")
@@ -1080,6 +1083,132 @@ class StatefulJWTAuthTests(unittest.IsolatedAsyncioTestCase):
             (await asgi_request("GET", f"/api/v1/companies/resolve/{url_id}")).status_code,
             404,
         )
+
+    async def test_register_creates_organization_with_urlidentifier_and_maps_user_with_org_object_id(self) -> None:
+        reg_resp = await asgi_request(
+            "POST",
+            "/api/v1/register/",
+            json_body={
+                "name": "Jane Founder",
+                "email": "jane@acme.example",
+                "password": "Password123!",
+                "confirm_password": "Password123!",
+                "org_name": "Acme Corp",
+                "account_type": "business",
+                "company_size": "50-100",
+                "country": "US",
+                "state": "CA",
+                "phone": "+15551234567",
+                "job_role": "CTO",
+                "industry": "SaaS",
+            },
+        )
+        self.assertEqual(reg_resp.status_code, 201, reg_resp.body.decode("utf-8"))
+        reg_data = reg_resp.json()
+        self.assertNotIn("organization", reg_data)
+        user = reg_data["user"]
+        self.assertNotIn("urlidentifier", user)
+
+        org_id = user["org_id"]
+        expected_url_id = DBManager.generate_unique_urlidentifier(org_id)
+
+        # Org saved in Master DB with urlidentifier
+        master_org = self.fake_db["companies"].find_one({"_id": ObjectId(org_id)})
+        self.assertIsNotNone(master_org)
+        self.assertEqual(master_org["urlidentifier"], expected_url_id)
+        self.assertEqual(master_org["url_identifier"], expected_url_id)
+        self.assertEqual(self.db_manager.db_name, "hrhubmaster")
+        self.assertEqual(master_org["db_name"], f"hrhub{expected_url_id}")
+        self.assertEqual(master_org["name"], "Acme Corp")
+        self.assertEqual(master_org["prefix"], "AC")
+        self.assertEqual(master_org["industry"], "SaaS")
+        self.assertEqual(master_org["company_size"], "50-100")
+
+        # Master DB users collection stores user data with urlidentifier and org_id
+        master_user = self.fake_db["users"].find_one({"email": "jane@acme.example"})
+        self.assertIsNotNone(master_user)
+        self.assertEqual(master_user["urlidentifier"], expected_url_id)
+        self.assertEqual(master_user["org_id"], org_id)
+        self.assertEqual(master_user["role"], "super_admin")
+        self.assertEqual(master_user["employee_id"], "AC0001")
+
+        # User stored in User DB mapped with ObjectId string of org data (without urlidentifier)
+        self.assertIn(master_org["db_name"], self.tenant_dbs)
+        tenant_user = self.tenant_dbs[master_org["db_name"]]["users"].find_one({"email": "jane@acme.example"})
+        self.assertIsNotNone(tenant_user)
+        self.assertEqual(tenant_user["org_id"], org_id)
+        self.assertNotIn("urlidentifier", tenant_user)
+        self.assertNotIn("url_identifier", tenant_user)
+        self.assertEqual(tenant_user["role"], "super_admin")
+        self.assertEqual(tenant_user["employee_id"], "AC0001")
+        self.assertEqual(user["org_id"], org_id)
+        self.assertEqual(user["role"], "super_admin")
+
+        # Login works with org_id (ObjectId), with urlidentifier, and with email+password alone
+        login_by_org_id = await asgi_request(
+            "POST",
+            "/api/v1/login/",
+            json_body={"email": "jane@acme.example", "password": "Password123!", "org_id": org_id},
+        )
+        self.assertEqual(login_by_org_id.status_code, 200, login_by_org_id.body.decode("utf-8"))
+        self.assertEqual(login_by_org_id.json()["user"]["org_id"], org_id)
+
+        login_by_url_id = await self._login("jane@acme.example", "Password123!", url_identifier=expected_url_id)
+        self.assertEqual(login_by_url_id["user"]["org_id"], org_id)
+
+        login_auto = await self._login("jane@acme.example", "Password123!")
+        self.assertEqual(login_auto["user"]["org_id"], org_id)
+
+        # Authenticated /me/ and /create-user/ resolve the tenant User DB via org ObjectId
+        me_resp = await asgi_request(
+            "GET",
+            "/api/v1/me/",
+            headers={"Authorization": f"Bearer {login_auto['access_token']}"},
+        )
+        self.assertEqual(me_resp.status_code, 200, me_resp.body.decode("utf-8"))
+        self.assertEqual(me_resp.json()["org_id"], org_id)
+
+        emp_resp = await asgi_request(
+            "POST",
+            "/api/v1/create-user/",
+            json_body={
+                "email": "eng@acme.example",
+                "first_name": "Bob",
+                "last_name": "Builder",
+                "role": "user",
+                "designation": "Engineer",
+                "date_of_joining": "2026-12-03",
+                "password": "Password123!",
+            },
+            headers={"Authorization": f"Bearer {login_auto['access_token']}"},
+        )
+        self.assertEqual(emp_resp.status_code, 201, emp_resp.body.decode("utf-8"))
+        self.assertEqual(emp_resp.json()["user"]["employee_id"], "AC0002")
+        self.assertEqual(emp_resp.json()["user"]["org_id"], org_id)
+
+        # Refresh token works for org ObjectId-mapped user
+        ref_resp = await asgi_request(
+            "POST",
+            "/api/v1/auth/refresh",
+            json_body={"refresh_token": login_auto["refresh_token"]},
+        )
+        self.assertEqual(ref_resp.status_code, 200, ref_resp.body.decode("utf-8"))
+
+    async def test_register_password_mismatch_rejected(self) -> None:
+        before_count = self.fake_db["companies"].count_documents({})
+        resp = await asgi_request(
+            "POST",
+            "/api/v1/register/",
+            json_body={
+                "name": "Bad Pass",
+                "email": "bad@acme.example",
+                "password": "Password123!",
+                "confirm_password": "DifferentPassword!",
+                "org_name": "Bad Org",
+            },
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(self.fake_db["companies"].count_documents({}), before_count)
 
 
 if __name__ == "__main__":

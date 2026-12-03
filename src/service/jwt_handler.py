@@ -110,6 +110,7 @@ def generate_token_with_expiry(
     expires_delta: timedelta | None = None,
     org_id: str | None = None,
     role: str | None = None,
+    urlidentifier: str | None = None,
 ) -> tuple[str, datetime]:
     """Generate a signed HS256 JWT token and return `(token, expires_at)`."""
     normalized_type = _normalize_token_type(token_type)
@@ -117,10 +118,17 @@ def generate_token_with_expiry(
         user_id = str(user.get("id") or user.get("_id"))
         resolved_org_id = org_id or resolve_user_org_id(user)
         resolved_role = role or resolve_user_role(user)
+        resolved_urlidentifier = (
+            urlidentifier
+            or user.get("urlidentifier")
+            or user.get("url_identifier")
+            or ""
+        )
     else:
         user_id = str(user)
         resolved_org_id = org_id or "default"
         resolved_role = role or "user"
+        resolved_urlidentifier = urlidentifier or ""
 
     now = datetime.now(timezone.utc)
     if expires_delta is None:
@@ -143,6 +151,8 @@ def generate_token_with_expiry(
         "exp": expiry,
         "iss": settings.JWT_ISSUER,
     }
+    if resolved_urlidentifier:
+        payload["urlidentifier"] = str(resolved_urlidentifier)
     token = jwt.encode(payload, _get_secret_key(), algorithm="HS256")
     return token, expiry
 

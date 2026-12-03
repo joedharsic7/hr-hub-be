@@ -22,19 +22,29 @@ router = APIRouter(tags=["Auth"])
 
 
 @router.post("/register/", status_code=status.HTTP_201_CREATED)
-def register(payload: RegisterRequest, request: Request):
-    url_identifier = payload.url_identifier or request.headers.get("X-Org-Identifier")
+def register(payload: RegisterRequest):
     user = AuthService.register(
         name=payload.name,
         email=payload.email,
         password=payload.password,
         confirm_password=payload.confirm_password,
+        org_name=payload.org_name,
+        account_type=payload.account_type,
+        company_size=payload.company_size,
+        country=payload.country,
+        state=payload.state,
+        phone=payload.phone,
+        address=payload.address,
+        job_role=payload.job_role,
+        designation=payload.designation,
+        industry=payload.industry,
+        role=payload.role,
+        prefix=payload.prefix,
         date_of_joining=payload.date_of_joining,
-        url_identifier=url_identifier,
     )
     return {
         "status": "success",
-        "message": "User registered successfully. Please log in to continue.",
+        "message": "Organization and user registered successfully. Please log in to continue.",
         "user": user,
     }
 
@@ -43,13 +53,18 @@ def register(payload: RegisterRequest, request: Request):
 def login(payload: LoginRequest, request: Request):
     ip_address = get_client_ip(request)
     user_agent = request.headers.get("user-agent", "")
-    url_identifier = payload.url_identifier or request.headers.get("X-Org-Identifier")
+    url_identifier = (
+        payload.url_identifier
+        or payload.urlidentifier
+        or request.headers.get("X-Org-Identifier")
+    )
     result = AuthService.login(
         payload.email,
         payload.password,
         ip_address,
         user_agent,
         url_identifier=url_identifier,
+        org_id=payload.org_id,
     )
 
     if result["status"] == "error":
@@ -63,13 +78,18 @@ def login(payload: LoginRequest, request: Request):
 def token_obtain_pair(payload: LoginRequest, request: Request):
     ip_address = get_client_ip(request)
     user_agent = request.headers.get("user-agent", "")
-    url_identifier = payload.url_identifier or request.headers.get("X-Org-Identifier")
+    url_identifier = (
+        payload.url_identifier
+        or payload.urlidentifier
+        or request.headers.get("X-Org-Identifier")
+    )
     result = AuthService.login(
         payload.email,
         payload.password,
         ip_address,
         user_agent,
         url_identifier=url_identifier,
+        org_id=payload.org_id,
     )
 
     if result["status"] == "error":
@@ -89,14 +109,21 @@ def token_obtain_pair(payload: LoginRequest, request: Request):
 def google_login(payload: GoogleLoginRequest, request: Request):
     ip_address = get_client_ip(request)
     user_agent = request.headers.get("user-agent", "")
-    url_identifier = payload.url_identifier or request.headers.get("X-Org-Identifier")
+    url_identifier = (
+        payload.url_identifier
+        or payload.urlidentifier
+        or request.headers.get("X-Org-Identifier")
+    )
     try:
         result = AuthService.google_login(
             payload.credential,
             ip_address,
             user_agent,
             url_identifier=url_identifier,
+            org_id=payload.org_id,
         )
+    except HTTPException:
+        raise
     except ValueError:
         return JSONResponse(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -135,13 +162,23 @@ def logout(
 
 @router.post("/request-password-reset/")
 def request_password_reset(payload: PasswordResetRequest, request: Request):
-    url_identifier = payload.url_identifier or request.headers.get("X-Org-Identifier")
+    url_identifier = (
+        payload.url_identifier
+        or payload.urlidentifier
+        or request.headers.get("X-Org-Identifier")
+    )
     try:
-        AuthService.request_password_reset(payload.email, url_identifier=url_identifier)
+        AuthService.request_password_reset(
+            payload.email,
+            url_identifier=url_identifier,
+            org_id=payload.org_id,
+        )
         return {
             "status": "success",
             "message": "If that email exists, you will receive a reset link.",
         }
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.error("[RESET_EMAIL_ERROR] %s", str(exc))
         return JSONResponse(

@@ -24,19 +24,34 @@ class RegisterRequest(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=8)
     confirm_password: str = Field(..., min_length=1)
+    org_name: Optional[str] = None
+    account_type: Optional[str] = None
+    company_size: Optional[str] = None
+    country: Optional[str] = None
+    state: Optional[str] = None
+    phone: Optional[str] = None
+    address: Optional[str] = None
+    job_role: Optional[str] = None
+    designation: Optional[str] = None
+    industry: Optional[str] = None
+    role: Optional[str] = None
+    prefix: Optional[str] = Field(default=None, max_length=6)
     date_of_joining: Optional[str] = None
-    url_identifier: Optional[str] = None
 
 
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=1)
+    org_id: Optional[str] = None
     url_identifier: Optional[str] = None
+    urlidentifier: Optional[str] = None
 
 
 class GoogleLoginRequest(BaseModel):
     credential: str = Field(..., min_length=1)
+    org_id: Optional[str] = None
     url_identifier: Optional[str] = None
+    urlidentifier: Optional[str] = None
 
 
 class RefreshTokenRequest(BaseModel):
@@ -49,7 +64,9 @@ class LogoutRequest(BaseModel):
 
 class PasswordResetRequest(BaseModel):
     email: EmailStr
+    org_id: Optional[str] = None
     url_identifier: Optional[str] = None
+    urlidentifier: Optional[str] = None
 
 
 class PasswordResetConfirmRequest(BaseModel):

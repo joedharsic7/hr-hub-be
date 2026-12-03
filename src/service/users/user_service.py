@@ -122,7 +122,12 @@ class UserService:
 
         company = resolve_company_by_identifier(org_id)
         employee_id = allocate_employee_id_for_active_db(org_id) if company else ""
-        company_name = company.get("name", "") if company else ""
+        company_name = (company.get("name") or company.get("org_name") or "") if company else ""
+        urlidentifier = (
+            (company.get("urlidentifier") or company.get("url_identifier") or "")
+            if company
+            else ""
+        )
 
         new_user = {
             "user_id": str(uuid4()),
@@ -145,6 +150,19 @@ class UserService:
         }
         result = users_col.insert_one(new_user)
         new_user["_id"] = result.inserted_id
+
+        if company:
+            database.upsert_master_org_user(
+                {
+                    "user_id": str(result.inserted_id),
+                    "org_id": str(company["_id"]),
+                    "email": normalized_email,
+                    "urlidentifier": urlidentifier,
+                    "db_name": str(company.get("db_name") or ""),
+                    "role": role,
+                    "status": "active",
+                }
+            )
 
         EmailService().send_welcome_email_with_temp_password(
             normalized_email, first_name.strip(), raw_password
@@ -308,6 +326,7 @@ class UserService:
             raise ValueError("You cannot delete your own account")
         revoke_all_user_tokens(str(oid))
         users_col.delete_one({"_id": oid})
+        database.delete_master_org_user(str(oid))
 
     @staticmethod
     def get_access_logs(user_id: str) -> list[dict[str, Any]]:

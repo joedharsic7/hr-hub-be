@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict
 from src import settings
 from src.service.auth.token_store import get_org_role_permissions
 from src.service.companies.company_service import resolve_company_by_identifier
-from src.service.database import DBManager, reset_active_db, set_active_db
+from src.service.database import DBManager, UserDBManager, reset_active_db, set_active_db
 from src.service.helpers import ensure_aware_utc, serialize_doc
 from src.service.jwt_handler import (
     hash_token,
@@ -39,6 +39,7 @@ class CurrentUser(BaseModel):
     user_id: str
     org_id: str
     role: str
+    urlidentifier: str = ""
     id: str = ""
     employee_id: str = ""
     company_name: str = ""
@@ -228,11 +229,17 @@ def _validate_token_in_resolved_db(
 
     token_org_id = str(payload.get("org_id") or "default")
     db_name = resolve_tenant_db_for_org_id(token_org_id)
+    user_db = UserDBManager(
+        urlidentifier=str(payload.get("urlidentifier") or ""),
+        org_id=token_org_id,
+        db_name=db_name,
+        master_db=database,
+    )
     db_ctx = set_active_db(db_name)
 
     try:
         token_hash = hash_token(token)
-        token_row = database.get_collection(database.user_tokens_collection).find_one(
+        token_row = user_db.get_collection(user_db.user_tokens_collection).find_one(
             {"access_token_hash": token_hash}
         )
         if not token_row:
@@ -249,12 +256,7 @@ def _validate_token_in_resolved_db(
             )
 
         user_id = str(token_row.get("user_id") or payload.get("sub") or payload.get("user_id") or "")
-        users_col = database.get_collection(database.users_collection)
-        user_doc = (
-            users_col.find_one({"_id": ObjectId(user_id)})
-            if ObjectId.is_valid(user_id)
-            else users_col.find_one({"user_id": user_id})
-        )
+        user_doc = user_db.get_user_by_id(user_id)
 
         active, reason = is_user_active(user_doc)
         if not active or not user_doc:
@@ -277,6 +279,12 @@ def _validate_token_in_resolved_db(
                 "user_id": db_user_id,
                 "id": db_user_id,
                 "org_id": org_id,
+                "urlidentifier": str(
+                    serialized.get("urlidentifier")
+                    or serialized.get("url_identifier")
+                    or payload.get("urlidentifier")
+                    or ""
+                ),
                 "role": role,
                 "db_name": db_name or database.db_name,
                 "token_row_id": str(token_row["_id"]),

@@ -8,7 +8,7 @@ from bson import ObjectId
 from pymongo import ReturnDocument
 
 from src.service.auth.token_store import DEFAULT_ROLE_PERMISSIONS
-from src.service.database import DBManager
+from src.service.database import DBManager, UserDBManager, derive_user_db_name
 from src.service.helpers import ensure_aware_utc, parse_object_id
 from src.service.jwt_handler import hash_password, resolve_user_role
 
@@ -40,8 +40,7 @@ def generate_url_identifier(company_name: str) -> str:
 
 def derive_db_name(url_identifier: str) -> str:
     """Create a valid MongoDB database name derived from url_identifier."""
-    cleaned = re.sub(r"[^a-z0-9_]", "_", url_identifier.lower())
-    return f"hr_hub_{cleaned}"[:60]
+    return derive_user_db_name(url_identifier)
 
 
 def generate_next_employee_id(target_db: Any, prefix: str) -> str:
@@ -58,12 +57,8 @@ def generate_next_employee_id(target_db: Any, prefix: str) -> str:
 
 
 def resolve_company_by_identifier(url_identifier: str) -> dict[str, Any] | None:
-    """Look up a company record in the master database using its url_identifier."""
-    if not url_identifier or not url_identifier.strip():
-        return None
-    return database.get_master_collection(database.companies_collection).find_one(
-        {"url_identifier": url_identifier.strip().lower()}
-    )
+    """Look up a company record in Master DB by ObjectId, url_identifier, or urlidentifier."""
+    return database.get_organization_by_identifier(url_identifier)
 
 
 def allocate_employee_id_for_active_db(org_id: str) -> str:
@@ -81,16 +76,23 @@ class CompanyService:
     ) -> dict[str, Any]:
         created_at = ensure_aware_utc(doc.get("created_at"))
         updated_at = ensure_aware_utc(doc.get("updated_at"))
+        url_val = doc.get("url_identifier") or doc.get("urlidentifier") or ""
         out: dict[str, Any] = {
             "id": str(doc["_id"]),
-            "name": doc.get("name", ""),
+            "name": doc.get("name") or doc.get("org_name") or "",
+            "org_name": doc.get("org_name") or doc.get("name") or "",
             "prefix": doc.get("prefix", ""),
-            "url_identifier": doc.get("url_identifier", ""),
+            "url_identifier": url_val,
+            "urlidentifier": url_val,
             "db_name": doc.get("db_name", ""),
             "email": doc.get("email") or "",
             "phone": doc.get("phone") or "",
             "address": doc.get("address") or "",
             "industry": doc.get("industry") or "",
+            "company_size": doc.get("company_size") or "",
+            "country": doc.get("country") or "",
+            "state": doc.get("state") or "",
+            "account_type": doc.get("account_type") or "",
             "status": doc.get("status", "active"),
             "created_at": created_at.isoformat() if created_at else None,
             "updated_at": updated_at.isoformat() if updated_at else None,
@@ -101,8 +103,13 @@ class CompanyService:
 
     @staticmethod
     def _summarize_company_users(company_doc: dict[str, Any], include_users: bool = True) -> dict[str, Any]:
-        company_db = database.get_database_by_name(company_doc["db_name"])
-        docs = company_db[database.users_collection].find({}).to_list(length=None)
+        company_db = UserDBManager(
+            urlidentifier=company_doc.get("urlidentifier") or company_doc.get("url_identifier"),
+            org_id=str(company_doc["_id"]),
+            db_name=company_doc["db_name"],
+            master_db=database,
+        )
+        docs = company_db.get_collection(company_db.users_collection).find({}).to_list(length=None)
         role_counts: dict[str, int] = {}
         active_users = 0
         users_list: list[dict[str, Any]] = []
@@ -147,8 +154,10 @@ class CompanyService:
 
         company_doc = {
             "name": name,
+            "org_name": name,
             "prefix": prefix,
             "url_identifier": url_identifier,
+            "urlidentifier": url_identifier,
             "db_name": db_name,
             "email": (data.get("email") or "").strip().lower() if data.get("email") else "",
             "phone": (data.get("phone") or "").strip(),
@@ -163,22 +172,15 @@ class CompanyService:
         res = companies_col.insert_one(company_doc)
         company_doc["_id"] = res.inserted_id
 
-        # Initialize isolated tenant DB with indexes, default role permissions, and first super_admin
-        company_db = database.get_database_by_name(db_name)
-        database.create_indexes_for_db(company_db, include_master=False)
-
-        company_db[database.role_permissions_collection].update_one(
-            {"org_id": url_identifier},
-            {
-                "$setOnInsert": {
-                    "org_id": url_identifier,
-                    "roles": dict(DEFAULT_ROLE_PERMISSIONS),
-                    "created": now,
-                    "updated": now,
-                }
-            },
-            upsert=True,
+        # Initialize isolated tenant DB via UserDBManager
+        company_db = UserDBManager(
+            urlidentifier=url_identifier,
+            org_id=str(company_doc["_id"]),
+            db_name=db_name,
+            master_db=database,
         )
+        company_db.create_indexes()
+        company_db.ensure_role_permissions(url_identifier, dict(DEFAULT_ROLE_PERMISSIONS))
 
         first_name = (data.get("super_admin_first_name") or "").strip()
         last_name = (data.get("super_admin_last_name") or "").strip()
@@ -187,7 +189,7 @@ class CompanyService:
 
         created_super_admin = None
         if admin_email and first_name and admin_password:
-            emp_id = generate_next_employee_id(company_db, prefix)
+            emp_id = company_db.allocate_employee_id(prefix)
             super_admin_doc = {
                 "user_id": str(uuid4()),
                 "employee_id": emp_id,
@@ -207,9 +209,9 @@ class CompanyService:
                 "date_of_joining": now.date().isoformat(),
                 "created_at": now,
             }
-            admin_res = company_db[database.users_collection].insert_one(super_admin_doc)
+            admin_res = company_db.create_user(super_admin_doc)
             created_super_admin = {
-                "id": str(admin_res.inserted_id),
+                "id": str(admin_res["_id"]),
                 "employee_id": emp_id,
                 "email": admin_email,
                 "name": super_admin_doc["name"],
@@ -229,15 +231,20 @@ class CompanyService:
         if not company_doc:
             raise ValueError("Company not found")
 
-        company_db = database.get_database_by_name(company_doc["db_name"])
-        users_col = company_db[database.users_collection]
+        company_db = UserDBManager(
+            urlidentifier=company_doc.get("urlidentifier") or company_doc.get("url_identifier"),
+            org_id=str(company_doc["_id"]),
+            db_name=company_doc["db_name"],
+            master_db=database,
+        )
+        users_col = company_db.get_collection(company_db.users_collection)
         normalized_email = data["email"].strip().lower()
         if users_col.find_one({"email": normalized_email}):
             raise ValueError("A user with this email already exists in this company")
 
         now = datetime.now(timezone.utc)
         prefix = company_doc.get("prefix") or derive_company_prefix(company_doc.get("name", ""))
-        emp_id = generate_next_employee_id(company_db, prefix)
+        emp_id = company_db.allocate_employee_id(prefix)
 
         first_name = data["first_name"].strip()
         last_name = (data.get("last_name") or "").strip()
@@ -340,8 +347,8 @@ class CompanyService:
         updated = col.find_one({"_id": oid})
 
         if updates.get("status") in ("inactive", "suspended"):
-            company_db = database.get_database_by_name(doc["db_name"])
-            company_db[database.user_tokens_collection].delete_many({})
+            company_db = UserDBManager(db_name=doc["db_name"], master_db=database)
+            company_db.get_collection(company_db.user_tokens_collection).delete_many({})
 
         summary = CompanyService._summarize_company_users(updated, include_users=True)
         return CompanyService._serialize_company(updated, summary)
@@ -355,4 +362,7 @@ class CompanyService:
             raise ValueError("Company not found")
 
         database.drop_database_by_name(doc["db_name"])
+        database.delete_master_org_users_for_org(str(oid))
+        if doc.get("url_identifier"):
+            database.delete_master_org_users_for_org(str(doc["url_identifier"]))
         col.delete_one({"_id": oid})
