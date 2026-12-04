@@ -22,4 +22,4 @@ class NotificationOut(BaseModel):
     title: str
     message: str
     is_read: bool
-    created_at: str
+    created: str

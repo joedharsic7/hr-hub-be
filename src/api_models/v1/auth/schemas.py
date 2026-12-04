@@ -77,3 +77,13 @@ class PasswordResetConfirmRequest(BaseModel):
 class ChangePasswordRequest(BaseModel):
     old_password: str = Field(..., min_length=1)
     new_password: str = Field(..., min_length=1)
+
+class SignupResponse(BaseModel):
+    name: str 
+    email: EmailStr
+    org_name: str
+    country: str
+    state: str
+    phone: str
+    password: str
+    confirm_password: str

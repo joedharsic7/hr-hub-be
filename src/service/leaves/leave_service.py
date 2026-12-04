@@ -36,7 +36,7 @@ class LeaveService:
             emp = user_map.get(d.get("employee_id", ""), {})
             app = user_map.get(d.get("approver_id", ""), {})
             applied = ensure_aware_utc(d.get("applied_on"))
-            updated = ensure_aware_utc(d.get("updated_at"))
+            updated = ensure_aware_utc(d.get("updated"))
             results.append(
                 {
                     "id": str(d["_id"]),
@@ -50,7 +50,7 @@ class LeaveService:
                     "approver": d.get("approver_id"),
                     "approver_name": app.get("name") if app else None,
                     "applied_on": applied.isoformat() if applied else None,
-                    "updated_at": updated.isoformat() if updated else None,
+                    "updated": updated.isoformat() if updated else None,
                     "rejection_reason": d.get("rejection_reason"),
                 }
             )
@@ -80,7 +80,7 @@ class LeaveService:
             "status": "pending",
             "approver_id": None,
             "applied_on": now,
-            "updated_at": now,
+            "updated": now,
             "rejection_reason": None,
         }
         res = database.get_collection("leave_requests").insert_one(doc)
@@ -152,7 +152,7 @@ class LeaveService:
                 "status": new_status,
                 "approver_id": user["id"],
                 "rejection_reason": rejection_reason,
-                "updated_at": datetime.now(timezone.utc),
+                "updated": datetime.now(timezone.utc),
             }
             for field in ("leave_type", "start_date", "end_date", "reason"):
                 if field in data and data[field] is not None:
@@ -183,7 +183,7 @@ class LeaveService:
             return enriched[0]
 
         # Normal field updates
-        updates = {"updated_at": datetime.now(timezone.utc)}
+        updates = {"updated": datetime.now(timezone.utc)}
         for field in ("leave_type", "start_date", "end_date", "reason", "rejection_reason"):
             if field in data and data[field] is not None:
                 updates[field] = data[field]

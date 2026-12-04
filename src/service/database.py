@@ -73,7 +73,7 @@ class DBManager:
         self._custom_db_factory: Callable[[str], Any] | None = None
         self._initialized = True
 
-        self.companies_collection = "companies"
+        self.companies_collection = "organization"
         self.org_users_collection = "org_users"
         self.counters_collection = "counters"
         self.users_collection = "users"
@@ -169,8 +169,8 @@ class DBManager:
         now = datetime.now(timezone.utc)
         doc = {
             **data,
-            "created_at": data.get("created_at") or now,
-            "updated_at": data.get("updated_at") or now,
+            "created": data.get("created") or now,
+            "updated": data.get("updated") or now,
         }
         col = self.get_master_collection(self.companies_collection)
         result = col.insert_one(doc)
@@ -190,7 +190,7 @@ class DBManager:
                     "urlidentifier": urlidentifier,
                     "url_identifier": urlidentifier,
                     "db_name": db_name,
-                    "updated_at": datetime.now(timezone.utc),
+                    "updated": datetime.now(timezone.utc),
                 }
             },
         )
@@ -235,7 +235,7 @@ class DBManager:
         col = self.get_master_collection(self.companies_collection)
         col.update_one(
             {"_id": oid},
-            {"$set": {**data, "updated_at": datetime.now(timezone.utc)}},
+            {"$set": {**data, "updated": datetime.now(timezone.utc)}},
         )
         return col.find_one({"_id": oid})
 
@@ -243,8 +243,9 @@ class DBManager:
         """Insert a user record into Master DB `users` collection."""
         now = datetime.now(timezone.utc)
         doc = {k: v for k, v in data.items() if k not in ("_id", "id")}
-        doc.setdefault("created_at", now)
-        doc["updated_at"] = now
+        doc.setdefault("user_id", str(ObjectId()))
+        doc.setdefault("created", now)
+        doc["updated"] = now
         col = self.get_master_collection(self.users_collection)
         res = col.insert_one(doc)
         doc["_id"] = res.inserted_id
@@ -267,11 +268,11 @@ class DBManager:
             "db_name": str(data.get("db_name") or "").strip(),
             "role": str(data.get("role") or "user"),
             "status": str(data.get("status") or "active"),
-            "updated_at": now,
+            "updated": now,
         }
         col.update_one(
             {"user_id": user_id, "org_id": org_id},
-            {"$set": payload, "$setOnInsert": {"created_at": now}},
+            {"$set": payload, "$setOnInsert": {"created": now}},
             upsert=True,
         )
         return col.find_one({"user_id": user_id, "org_id": org_id})
@@ -326,13 +327,14 @@ class DBManager:
             target_db[self.org_users_collection].create_index([("email", ASCENDING)])
 
         # Users
+        users_col = target_db[self.users_collection]
         if include_master:
-            target_db[self.users_collection].create_index(
-                [("email", ASCENDING), ("org_id", ASCENDING)], unique=True
-            )
+            if hasattr(users_col, "index_information") and "email_1" in users_col.index_information():
+                users_col.drop_index("email_1")
+            users_col.create_index([("email", ASCENDING), ("org_id", ASCENDING)], unique=True)
         else:
-            target_db[self.users_collection].create_index([("email", ASCENDING)], unique=True)
-        target_db[self.users_collection].create_index([("user_id", ASCENDING)], unique=True)
+            users_col.create_index([("email", ASCENDING)], unique=True)
+        users_col.create_index([("user_id", ASCENDING)], unique=True)
 
         # User tokens (stateful JWT store)
         target_db[self.user_tokens_collection].create_index(
@@ -393,7 +395,7 @@ class DBManager:
 
         # Notifications
         target_db[self.notifications_collection].create_index(
-            [("user_id", ASCENDING), ("created_at", DESCENDING)]
+            [("user_id", ASCENDING), ("created", DESCENDING)]
         )
 
     def create_indexes(self) -> None:
@@ -408,10 +410,8 @@ class UserDBManager:
         self,
         urlidentifier: str | None = None,
         org_id: str | None = None,
-        db_name: str | None = None,
-        master_db: DBManager | None = None,
     ) -> None:
-        self.master = master_db or DBManager()
+        self.master = DBManager()
         self.urlidentifier = (urlidentifier or "").strip()
         self.org_id = (org_id or "").strip()
 
@@ -430,17 +430,22 @@ class UserDBManager:
         self.attendance_logs_collection = self.master.attendance_logs_collection
         self.notifications_collection = self.master.notifications_collection
 
-        resolved_db_name: str | None = db_name
-        if not resolved_db_name:
-            if self.urlidentifier and self.urlidentifier.lower() not in ("default", "platform"):
+        resolved_db_name: str | None = None
+        if self.org_id and self.org_id.lower() not in ("default", "platform"):
+            org_doc = self.master.get_organization_by_identifier(self.org_id)
+            if org_doc:
+                resolved_url = org_doc.get("urlidentifier") or org_doc.get("url_identifier")
+                if not self.urlidentifier and resolved_url:
+                    self.urlidentifier = str(resolved_url).strip()
+                resolved_db_name = org_doc.get("db_name") or (
+                    derive_user_db_name(resolved_url) if resolved_url else None
+                )
+        if not resolved_db_name and self.urlidentifier and self.urlidentifier.lower() not in ("default", "platform"):
+            org_doc = self.master.get_organization_by_identifier(self.urlidentifier)
+            if org_doc and org_doc.get("db_name"):
+                resolved_db_name = org_doc["db_name"]
+            else:
                 resolved_db_name = derive_user_db_name(self.urlidentifier)
-            elif self.org_id and self.org_id.lower() not in ("default", "platform"):
-                org_doc = self.master.get_organization_by_identifier(self.org_id)
-                if org_doc:
-                    resolved_url = org_doc.get("urlidentifier") or org_doc.get("url_identifier")
-                    resolved_db_name = org_doc.get("db_name") or (
-                        derive_user_db_name(resolved_url) if resolved_url else None
-                    )
 
         self._is_master_fallback = not resolved_db_name or resolved_db_name == self.master.db_name
         self.db_name: str = resolved_db_name or self.master.db_name
@@ -491,7 +496,9 @@ class UserDBManager:
             doc["org_id"] = self.org_id
         doc.pop("urlidentifier", None)
         doc.pop("url_identifier", None)
-        doc.setdefault("created_at", now)
+        doc.setdefault("user_id", str(ObjectId()))
+        doc.setdefault("created", now)
+        doc.setdefault("updated", now)
         res = self.db[self.users_collection].insert_one(doc)
         doc["_id"] = res.inserted_id
         doc["id"] = str(res.inserted_id)

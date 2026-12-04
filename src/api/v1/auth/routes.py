@@ -12,6 +12,7 @@ from src.api_models.v1.auth.schemas import (
     PasswordResetRequest,
     RefreshTokenRequest,
     RegisterRequest,
+    SignupResponse
 )
 from src.service.auth.auth_service import AuthService
 from src.service.helpers import get_client_ip
@@ -19,11 +20,12 @@ from src.service.jwt_dependency import CurrentUser, auth_user, extract_bearer_to
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Auth"])
+auth_service = AuthService()
 
 
 @router.post("/register/", status_code=status.HTTP_201_CREATED)
 def register(payload: RegisterRequest):
-    user = AuthService.register(
+    user = auth_service.register(
         name=payload.name,
         email=payload.email,
         password=payload.password,
@@ -48,6 +50,20 @@ def register(payload: RegisterRequest):
         "user": user,
     }
 
+@router.post("/signup", status_code=status.HTTP_201_CREATED)
+def signup(payload: SignupResponse):
+    return auth_service.signup(
+        name=payload.name,
+        email=payload.email,
+        org_name=payload.org_name,
+        country=payload.country,
+        state=payload.state,
+        phone=payload.phone,
+        password=payload.password,
+        confirm_password=payload.confirm_password,
+    )
+    
+
 
 @router.post("/login/")
 def login(payload: LoginRequest, request: Request):
@@ -58,7 +74,7 @@ def login(payload: LoginRequest, request: Request):
         or payload.urlidentifier
         or request.headers.get("X-Org-Identifier")
     )
-    result = AuthService.login(
+    result = auth_service.login(
         payload.email,
         payload.password,
         ip_address,
@@ -83,7 +99,7 @@ def token_obtain_pair(payload: LoginRequest, request: Request):
         or payload.urlidentifier
         or request.headers.get("X-Org-Identifier")
     )
-    result = AuthService.login(
+    result = auth_service.login(
         payload.email,
         payload.password,
         ip_address,
@@ -115,7 +131,7 @@ def google_login(payload: GoogleLoginRequest, request: Request):
         or request.headers.get("X-Org-Identifier")
     )
     try:
-        result = AuthService.google_login(
+        result = auth_service.google_login(
             payload.credential,
             ip_address,
             user_agent,
@@ -146,7 +162,7 @@ def google_login(payload: GoogleLoginRequest, request: Request):
 @router.post("/auth/refresh")
 @router.post("/refresh-token/")
 def refresh_token(payload: RefreshTokenRequest):
-    return AuthService.refresh_tokens(payload.refresh_token)
+    return auth_service.refresh_tokens(payload.refresh_token)
 
 
 @router.post("/auth/logout")
@@ -157,7 +173,7 @@ def logout(
 ):
     access_token = extract_bearer_token(request) or ""
     refresh_token_val = payload.refresh_token if payload else None
-    return AuthService.logout(current_user, access_token, refresh_token_val)
+    return auth_service.logout(current_user, access_token, refresh_token_val)
 
 
 @router.post("/request-password-reset/")
@@ -168,7 +184,7 @@ def request_password_reset(payload: PasswordResetRequest, request: Request):
         or request.headers.get("X-Org-Identifier")
     )
     try:
-        AuthService.request_password_reset(
+        auth_service.request_password_reset(
             payload.email,
             url_identifier=url_identifier,
             org_id=payload.org_id,
@@ -190,7 +206,7 @@ def request_password_reset(payload: PasswordResetRequest, request: Request):
 @router.post("/confirm-password-reset/")
 def confirm_password_reset(payload: PasswordResetConfirmRequest):
     try:
-        result = AuthService.confirm_password_reset(payload.token, payload.new_password)
+        result = auth_service.confirm_password_reset(payload.token, payload.new_password)
         if result.get("status") == "error":
             return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content=result)
         return result
@@ -206,7 +222,7 @@ def change_password(
     payload: ChangePasswordRequest,
     current_user: CurrentUser = Depends(auth_user),
 ):
-    result = AuthService.change_password(
+    result = auth_service.change_password(
         current_user, payload.old_password, payload.new_password
     )
     if result["status"] == "error":

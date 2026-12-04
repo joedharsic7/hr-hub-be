@@ -232,8 +232,6 @@ def _validate_token_in_resolved_db(
     user_db = UserDBManager(
         urlidentifier=str(payload.get("urlidentifier") or ""),
         org_id=token_org_id,
-        db_name=db_name,
-        master_db=database,
     )
     db_ctx = set_active_db(db_name)
 

@@ -3,7 +3,6 @@ import re
 import secrets
 import string
 from typing import Any
-from uuid import uuid4
 
 from bson import ObjectId
 
@@ -130,7 +129,7 @@ class UserService:
         )
 
         new_user = {
-            "user_id": str(uuid4()),
+            "user_id": str(ObjectId()),
             "employee_id": employee_id,
             "org_id": org_id or "default",
             "company_name": company_name,
@@ -146,7 +145,7 @@ class UserService:
             "password_expires_at": expires_at,
             "password_changed_at": None,
             "date_of_joining": date_of_joining.strip(),
-            "created_at": datetime.now(timezone.utc),
+            "created": datetime.now(timezone.utc),
         }
         result = users_col.insert_one(new_user)
         new_user["_id"] = result.inserted_id
@@ -386,13 +385,13 @@ class UserService:
         if up_ids:
             timesheets = (
                 database.get_collection("timesheets")
-                .find({"user_project_id": {"$in": up_ids}, "updated_at": {"$gte": one_week_ago}})
-                .sort("updated_at", -1)
+                .find({"user_project_id": {"$in": up_ids}, "updated": {"$gte": one_week_ago}})
+                .sort("updated", -1)
                 .limit(5)
                 .to_list(length=5)
             )
             for ts in timesheets:
-                ts_obj = ensure_aware_utc(ts.get("updated_at"))
+                ts_obj = ensure_aware_utc(ts.get("updated"))
                 if ts_obj:
                     activities.append(
                         {

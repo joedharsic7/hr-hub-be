@@ -2,12 +2,12 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import re
 from typing import Any
-from uuid import uuid4
 
 from bson import ObjectId
 from fastapi import HTTPException, status
 from google.auth.transport import requests as google_auth_requests
 from google.oauth2 import id_token as google_id_token
+from pymongo.errors import DuplicateKeyError
 
 from src import settings
 from src.service.auth.token_store import (
@@ -35,7 +35,9 @@ from src.service.jwt_handler import (
     verify_password_reset_token_claims,
     verify_token,
 )
+import logging
 
+logger = logging.getLogger(__name__)
 database = DBManager()
 
 
@@ -102,7 +104,7 @@ def _tenant_db_context(
                     company = orgs[0]
 
     if not company:
-        user_db = UserDBManager(master_db=database)
+        user_db = UserDBManager()
         with user_db.bind_context():
             yield None, user_db
         return
@@ -116,12 +118,7 @@ def _tenant_db_context(
 
     urlidentifier = str(company.get("urlidentifier") or company.get("url_identifier") or "")
     org_id = str(company["_id"])
-    user_db = UserDBManager(
-        urlidentifier=urlidentifier,
-        org_id=org_id,
-        db_name=company.get("db_name"),
-        master_db=database,
-    )
+    user_db = UserDBManager(urlidentifier=urlidentifier, org_id=org_id)
     with user_db.bind_context():
         yield company, user_db
 
@@ -169,8 +166,8 @@ def log_user_access(
 
 
 class AuthService:
-    @staticmethod
     def register(
+        self,
         name: str,
         email: str,
         password: str,
@@ -229,14 +226,8 @@ class AuthService:
 
         org_id = str(created_org["_id"])
         urlidentifier = str(created_org.get("urlidentifier") or db.generate_unique_urlidentifier(org_id))
-        db_name = str(created_org.get("db_name") or "")
 
-        user_db = UserDBManager(
-            urlidentifier=urlidentifier,
-            org_id=org_id,
-            db_name=db_name,
-            master_db=db,
-        )
+        user_db = UserDBManager(urlidentifier=urlidentifier, org_id=org_id)
         user_db.create_indexes()
         user_db.ensure_role_permissions(org_id, dict(DEFAULT_ROLE_PERMISSIONS))
 
@@ -248,7 +239,7 @@ class AuthService:
         resolved_designation = (designation or job_role or "Company Super Admin").strip()
 
         new_user_payload = {
-            "user_id": str(uuid4()),
+            "user_id": str(ObjectId()),
             "employee_id": employee_id,
             "org_id": org_id,
             "company_name": clean_org_name,
@@ -270,11 +261,30 @@ class AuthService:
             "password_expires_at": None,
             "password_changed_at": None,
             "date_of_joining": doj,
-            "created_at": now,
+            "created": now,
         }
 
         try:
             created_user = user_db.create_user(new_user_payload)
+            master_user_data = {
+                key: val for key, val in created_user.items() if key not in ("_id", "id")
+            }
+            master_user_data["urlidentifier"] = urlidentifier
+            db.create_user(master_user_data)
+        except DuplicateKeyError as exc:
+            try:
+                db.drop_database_by_name(user_db.db_name)
+            except Exception:
+                pass
+            db.get_master_collection(db.companies_collection).delete_one({"_id": created_org["_id"]})
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "status": "error",
+                    "code": "invalid_input",
+                    "errors": {"email": ["This email is already registered"]},
+                },
+            ) from exc
         except Exception:
             # Clean up created org if initial user creation fails
             try:
@@ -286,12 +296,6 @@ class AuthService:
 
         db.update_organization(org_id, {"created_by": str(created_user["_id"])})
         created_org["created_by"] = str(created_user["_id"])
-
-        master_user_data = {
-            key: val for key, val in created_user.items() if key not in ("_id", "id")
-        }
-        master_user_data["urlidentifier"] = urlidentifier
-        db.create_user(master_user_data)
 
         db.upsert_master_org_user(
             {
@@ -306,9 +310,161 @@ class AuthService:
         )
 
         return format_user_response(created_user)
+    
+    def signup(
+        self,
+        name: str,
+        email: str,
+        org_name: str,
+        country: str,
+        state: str,
+        phone: str,
+        password: str,
+        confirm_password: str,
+    ) -> dict[str, Any]:
+        try:
+            db = DBManager()
 
-    @staticmethod
+            if password != confirm_password:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail={
+                        "status": "error",
+                        "code": "invalid_input",
+                        "errors": {"password": ["Passwords do not match"]},
+                    },
+                )
+            hashed_password = hash_password(password)
+            clean_name = name.strip()
+            clean_org_name = (org_name or "").strip() or clean_name
+            normalized_email = email.strip().lower()
+            prefix = derive_company_prefix(clean_org_name)
+
+            created_org = db.create_organization(
+                {
+                    "name": clean_org_name,
+                    "org_name": clean_org_name,
+                    "prefix": prefix,
+                    "email": normalized_email,
+                    "country": country.strip(),
+                    "state": state.strip(),
+                    "phone": phone.strip(),
+                    "status": "active",
+                }
+            )
+            if not created_org:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail={
+                        "status": "error",
+                        "code": "internal_error",
+                        "message": "Failed to create organization",
+                    },
+                )
+            org_id = created_org.get("id")
+            urlidentifier = created_org.get("urlidentifier")
+            db_name = created_org.get("db_name")
+            if not org_id or not urlidentifier or not db_name:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail={
+                        "status": "error",
+                        "code": "internal_error",
+                        "message": "Failed to create organization",
+                    },
+                )
+            user_db = UserDBManager(urlidentifier, org_id=org_id)
+            user_db.create_indexes()
+            user_db.ensure_role_permissions(org_id, dict(DEFAULT_ROLE_PERMISSIONS))
+
+            parts = clean_name.split(" ", 1)
+            user = {
+                "user_id": str(ObjectId()),
+                "employee_id": user_db.allocate_employee_id(prefix),
+                "org_id": org_id,
+                "name": clean_name,
+                "first_name": parts[0],
+                "last_name": parts[1] if len(parts) > 1 else "",
+                "email": normalized_email,
+                "password": hashed_password,
+                "phone": phone.strip(),
+                "role": "super_admin",
+                "is_active": True,
+                "status": "active",
+            }
+            try:
+                created_user = user_db.create_user(user)
+                if not created_user:
+                    raise HTTPException(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        detail={
+                            "status": "error",
+                            "code": "internal_error",
+                            "message": "Failed to create user",
+                        },
+                    )
+                master_user_data = {
+                    key: val for key, val in created_user.items() if key not in ("_id", "id")
+                }
+                master_user_data["urlidentifier"] = urlidentifier
+                db.create_user(master_user_data)
+            except DuplicateKeyError as exc:
+                try:
+                    db.drop_database_by_name(user_db.db_name)
+                except Exception:
+                    pass
+                db.get_master_collection(db.companies_collection).delete_one({"_id": created_org["_id"]})
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail={
+                        "status": "error",
+                        "code": "invalid_input",
+                        "errors": {"email": ["This email is already registered"]},
+                    },
+                ) from exc
+            except Exception:
+                try:
+                    db.drop_database_by_name(user_db.db_name)
+                except Exception:
+                    pass
+                db.get_master_collection(db.companies_collection).delete_one({"_id": created_org["_id"]})
+                raise
+
+            db.update_organization(org_id, {"created_by": str(created_user["_id"])})
+
+            db.upsert_master_org_user(
+                {
+                    "user_id": str(created_user["_id"]),
+                    "org_id": org_id,
+                    "email": normalized_email,
+                    "urlidentifier": urlidentifier,
+                    "db_name": db_name,
+                    "role": "super_admin",
+                    "status": "active",
+                }
+            )
+            return {
+                "message": "Account created successfully",
+                "status": "success",
+                "data":{
+                    "user_id": created_user["user_id"],
+                    "employee_id": created_user["employee_id"],
+                    "org_id": created_user["org_id"],
+                    "company_name": clean_org_name,
+                    "name": clean_name,
+                    "first_name": parts[0],
+                    "last_name": parts[1] if len(parts) > 1 else "",
+                    "email": normalized_email,
+                    "phone": phone.strip(),
+                    "role": created_user["role"]
+                }
+            }
+        except Exception as e:
+            logger.debug(f"Failed to sign up: {e}", extra={"org_name": org_name})
+            raise
+
     def login(
+        self,
         email: str,
         password: str,
         ip_address: str | None,
@@ -378,8 +534,8 @@ class AuthService:
                 "expires_in": expires_in,
             }
 
-    @staticmethod
     def google_login(
+        self,
         credential: str,
         ip_address: str | None,
         user_agent: str,
@@ -433,8 +589,7 @@ class AuthService:
                 "expires_in": expires_in,
             }
 
-    @staticmethod
-    def refresh_tokens(refresh_token_str: str) -> dict[str, Any]:
+    def refresh_tokens(self, refresh_token_str: str) -> dict[str, Any]:
         try:
             payload = verify_token(refresh_token_str)
         except Exception as exc:
@@ -493,8 +648,8 @@ class AuthService:
                 "expires_in": expires_in,
             }
 
-    @staticmethod
     def logout(
+        self,
         current_user: Any,
         access_token: str,
         refresh_token: str | None = None,
@@ -534,8 +689,8 @@ class AuthService:
 
         return {"status": "success", "message": "Logged out successfully"}
 
-    @staticmethod
     def request_password_reset(
+        self,
         email: str,
         url_identifier: str | None = None,
         org_id: str | None = None,
@@ -554,8 +709,7 @@ class AuthService:
             display_name = db_user.get("name") or db_user.get("email")
             EmailService().send_password_reset_email(db_user["email"], display_name, reset_url)
 
-    @staticmethod
-    def confirm_password_reset(token: str, new_password: str) -> dict[str, Any]:
+    def confirm_password_reset(self, token: str, new_password: str) -> dict[str, Any]:
         user_id, org_id = verify_password_reset_token_claims(token)
         if not ObjectId.is_valid(user_id):
             return {"status": "error", "message": "User not found"}
@@ -577,8 +731,8 @@ class AuthService:
             revoke_all_user_tokens(str(db_user["_id"]))
             return {"status": "success", "message": "Password has been reset successfully"}
 
-    @staticmethod
     def change_password(
+        self,
         user: dict[str, Any] | Any, old_password: str, new_password: str
     ) -> dict[str, Any]:
         user_id = str(getattr(user, "user_id", None) or user["id"])

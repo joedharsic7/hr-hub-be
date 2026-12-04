@@ -331,7 +331,7 @@ class StatefulJWTAuthTests(unittest.IsolatedAsyncioTestCase):
         self.db_manager.create_indexes()
 
         # Register fixture orgs for single-DB auth tests (unique db_names)
-        self.fake_db["companies"].insert_one(
+        self.fake_db["organization"].insert_one(
             {
                 "name": "Fixture org-1",
                 "prefix": "FX",
@@ -341,7 +341,7 @@ class StatefulJWTAuthTests(unittest.IsolatedAsyncioTestCase):
             }
         )
         self.tenant_dbs["hr_hub_org_rbac"] = self.fake_db
-        self.fake_db["companies"].insert_one(
+        self.fake_db["organization"].insert_one(
             {
                 "name": "Fixture org-rbac",
                 "prefix": "RB",
@@ -426,7 +426,7 @@ class StatefulJWTAuthTests(unittest.IsolatedAsyncioTestCase):
                 "role": role,
                 "is_active": is_active,
                 "status": status_val,
-                "created_at": datetime.now(timezone.utc),
+                "created": datetime.now(timezone.utc),
             }
         )
         return str(res.inserted_id)
@@ -1113,7 +1113,7 @@ class StatefulJWTAuthTests(unittest.IsolatedAsyncioTestCase):
         expected_url_id = DBManager.generate_unique_urlidentifier(org_id)
 
         # Org saved in Master DB with urlidentifier
-        master_org = self.fake_db["companies"].find_one({"_id": ObjectId(org_id)})
+        master_org = self.fake_db["organization"].find_one({"_id": ObjectId(org_id)})
         self.assertIsNotNone(master_org)
         self.assertEqual(master_org["urlidentifier"], expected_url_id)
         self.assertEqual(master_org["url_identifier"], expected_url_id)
@@ -1143,6 +1143,10 @@ class StatefulJWTAuthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tenant_user["employee_id"], "AC0001")
         self.assertEqual(user["org_id"], org_id)
         self.assertEqual(user["role"], "super_admin")
+        self.assertTrue(ObjectId.is_valid(user["user_id"]))
+        self.assertNotEqual(user["user_id"], user["id"])
+        self.assertEqual(master_user["user_id"], tenant_user["user_id"])
+        self.assertNotEqual(str(tenant_user["_id"]), tenant_user["user_id"])
 
         # Login works with org_id (ObjectId), with urlidentifier, and with email+password alone
         login_by_org_id = await asgi_request(
@@ -1195,7 +1199,7 @@ class StatefulJWTAuthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ref_resp.status_code, 200, ref_resp.body.decode("utf-8"))
 
     async def test_register_password_mismatch_rejected(self) -> None:
-        before_count = self.fake_db["companies"].count_documents({})
+        before_count = self.fake_db["organization"].count_documents({})
         resp = await asgi_request(
             "POST",
             "/api/v1/register/",
@@ -1208,7 +1212,29 @@ class StatefulJWTAuthTests(unittest.IsolatedAsyncioTestCase):
             },
         )
         self.assertEqual(resp.status_code, 400)
-        self.assertEqual(self.fake_db["companies"].count_documents({}), before_count)
+        self.assertEqual(self.fake_db["organization"].count_documents({}), before_count)
+
+    async def test_signup_allows_multiple_orgs_for_same_email(self) -> None:
+        payload_1 = {
+            "name": "Jane Founder",
+            "email": "multi@acme.example",
+            "org_name": "Acme One",
+            "country": "India",
+            "state": "TN",
+            "phone": "+919876543210",
+            "password": "Password123!",
+            "confirm_password": "Password123!",
+        }
+        payload_2 = {
+            **payload_1,
+            "org_name": "Acme Two",
+        }
+        r1 = await asgi_request("POST", "/api/v1/signup", json_body=payload_1)
+        r2 = await asgi_request("POST", "/api/v1/signup", json_body=payload_2)
+        self.assertEqual(r1.status_code, 201, r1.body.decode("utf-8"))
+        self.assertEqual(r2.status_code, 201, r2.body.decode("utf-8"))
+        self.assertNotEqual(r1.json()["org_id"], r2.json()["org_id"])
+        self.assertEqual(self.fake_db["users"].count_documents({"email": "multi@acme.example"}), 2)
 
 
 if __name__ == "__main__":

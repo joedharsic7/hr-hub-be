@@ -205,7 +205,7 @@ class TimesheetService:
             "description": data.get("description", ""),
             "duration": data.get("duration"),
             "work_type": data.get("work_type", "working"),
-            "updated_at": datetime.now(timezone.utc),
+            "updated": datetime.now(timezone.utc),
         }
         res = database.get_collection("timesheets").insert_one(doc)
         doc["_id"] = res.inserted_id
@@ -250,7 +250,7 @@ class TimesheetService:
         if not is_admin and (not up or up["user_id"] != user["id"]):
             raise ValueError("Timesheet not found or access denied")
 
-        updates: dict[str, Any] = {"updated_at": datetime.now(timezone.utc)}
+        updates: dict[str, Any] = {"updated": datetime.now(timezone.utc)}
         if data.get("user_project") is not None:
             new_up_id = str(data["user_project"])
             if not ObjectId.is_valid(new_up_id):

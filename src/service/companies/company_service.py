@@ -2,7 +2,6 @@ from datetime import datetime, timedelta, timezone
 import re
 import secrets
 from typing import Any
-from uuid import uuid4
 
 from bson import ObjectId
 from pymongo import ReturnDocument
@@ -74,8 +73,8 @@ class CompanyService:
         doc: dict[str, Any],
         users_summary: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        created_at = ensure_aware_utc(doc.get("created_at"))
-        updated_at = ensure_aware_utc(doc.get("updated_at"))
+        created = ensure_aware_utc(doc.get("created"))
+        updated = ensure_aware_utc(doc.get("updated"))
         url_val = doc.get("url_identifier") or doc.get("urlidentifier") or ""
         out: dict[str, Any] = {
             "id": str(doc["_id"]),
@@ -94,8 +93,8 @@ class CompanyService:
             "state": doc.get("state") or "",
             "account_type": doc.get("account_type") or "",
             "status": doc.get("status", "active"),
-            "created_at": created_at.isoformat() if created_at else None,
-            "updated_at": updated_at.isoformat() if updated_at else None,
+            "created": created.isoformat() if created else None,
+            "updated": updated.isoformat() if updated else None,
         }
         if users_summary is not None:
             out.update(users_summary)
@@ -106,8 +105,6 @@ class CompanyService:
         company_db = UserDBManager(
             urlidentifier=company_doc.get("urlidentifier") or company_doc.get("url_identifier"),
             org_id=str(company_doc["_id"]),
-            db_name=company_doc["db_name"],
-            master_db=database,
         )
         docs = company_db.get_collection(company_db.users_collection).find({}).to_list(length=None)
         role_counts: dict[str, int] = {}
@@ -165,8 +162,8 @@ class CompanyService:
             "industry": (data.get("industry") or "").strip(),
             "status": "active",
             "created_by": owner_user_id,
-            "created_at": now,
-            "updated_at": now,
+            "created": now,
+            "updated": now,
         }
         companies_col = database.get_master_collection(database.companies_collection)
         res = companies_col.insert_one(company_doc)
@@ -176,8 +173,6 @@ class CompanyService:
         company_db = UserDBManager(
             urlidentifier=url_identifier,
             org_id=str(company_doc["_id"]),
-            db_name=db_name,
-            master_db=database,
         )
         company_db.create_indexes()
         company_db.ensure_role_permissions(url_identifier, dict(DEFAULT_ROLE_PERMISSIONS))
@@ -191,7 +186,7 @@ class CompanyService:
         if admin_email and first_name and admin_password:
             emp_id = company_db.allocate_employee_id(prefix)
             super_admin_doc = {
-                "user_id": str(uuid4()),
+                "user_id": str(ObjectId()),
                 "employee_id": emp_id,
                 "org_id": url_identifier,
                 "company_name": name,
@@ -207,7 +202,7 @@ class CompanyService:
                 "password_expires_at": None,
                 "password_changed_at": None,
                 "date_of_joining": now.date().isoformat(),
-                "created_at": now,
+                "created": now,
             }
             admin_res = company_db.create_user(super_admin_doc)
             created_super_admin = {
@@ -234,8 +229,6 @@ class CompanyService:
         company_db = UserDBManager(
             urlidentifier=company_doc.get("urlidentifier") or company_doc.get("url_identifier"),
             org_id=str(company_doc["_id"]),
-            db_name=company_doc["db_name"],
-            master_db=database,
         )
         users_col = company_db.get_collection(company_db.users_collection)
         normalized_email = data["email"].strip().lower()
@@ -255,7 +248,7 @@ class CompanyService:
         role = data.get("role") or "user"
 
         new_user = {
-            "user_id": str(uuid4()),
+            "user_id": str(ObjectId()),
             "employee_id": emp_id,
             "org_id": company_doc["url_identifier"],
             "company_name": company_doc.get("name", ""),
@@ -271,7 +264,7 @@ class CompanyService:
             "password_expires_at": expires_at,
             "password_changed_at": None,
             "date_of_joining": doj,
-            "created_at": now,
+            "created": now,
         }
         res = users_col.insert_one(new_user)
         return {
@@ -295,7 +288,7 @@ class CompanyService:
         docs = (
             database.get_master_collection(database.companies_collection)
             .find({})
-            .sort("created_at", -1)
+            .sort("created", -1)
             .to_list(length=None)
         )
         results = []
@@ -336,7 +329,7 @@ class CompanyService:
         if not doc:
             raise ValueError("Company not found")
 
-        updates: dict[str, Any] = {"updated_at": datetime.now(timezone.utc)}
+        updates: dict[str, Any] = {"updated": datetime.now(timezone.utc)}
         for field in ("name", "phone", "address", "industry", "status"):
             if field in data and data[field] is not None:
                 updates[field] = str(data[field]).strip()
@@ -347,7 +340,10 @@ class CompanyService:
         updated = col.find_one({"_id": oid})
 
         if updates.get("status") in ("inactive", "suspended"):
-            company_db = UserDBManager(db_name=doc["db_name"], master_db=database)
+            company_db = UserDBManager(
+                urlidentifier=doc.get("urlidentifier") or doc.get("url_identifier"),
+                org_id=str(doc["_id"]),
+            )
             company_db.get_collection(company_db.user_tokens_collection).delete_many({})
 
         summary = CompanyService._summarize_company_users(updated, include_users=True)

@@ -17,7 +17,7 @@ def _notify_streams(user_id: str) -> None:
 
 
 def _format_notification(doc: dict[str, Any]) -> dict[str, Any]:
-    created_at = ensure_aware_utc(doc.get("created_at"))
+    created = ensure_aware_utc(doc.get("created"))
     return {
         "id": str(doc["_id"]),
         "user": doc.get("user_id", ""),
@@ -25,7 +25,7 @@ def _format_notification(doc: dict[str, Any]) -> dict[str, Any]:
         "title": doc.get("title", ""),
         "message": doc.get("message", ""),
         "is_read": bool(doc.get("is_read", False)),
-        "created_at": created_at.isoformat() if created_at else "",
+        "created": created.isoformat() if created else "",
     }
 
 
@@ -40,7 +40,7 @@ class NotificationService:
             "title": title,
             "message": message,
             "is_read": False,
-            "created_at": datetime.now(timezone.utc),
+            "created": datetime.now(timezone.utc),
         }
         res = database.get_collection("notifications").insert_one(doc)
         doc["_id"] = res.inserted_id
@@ -52,7 +52,7 @@ class NotificationService:
         docs = (
             database.get_collection("notifications")
             .find({"user_id": str(user_id)})
-            .sort("created_at", -1)
+            .sort("created", -1)
             .to_list(length=None)
         )
         return [_format_notification(d) for d in docs]
