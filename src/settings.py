@@ -37,12 +37,12 @@ MONGODB_URI: str = os.getenv(
     "MONGODB_URI",
     "",
 )
-MONGODB_DB_NAME: str = os.getenv("MONGODB_DB_NAME", "hrhubmaster")
-MONGODB_MASTER_DB: str = os.getenv("MONGODB_MASTER_DB", "hrhubmaster")
-MONGODB_USER_DB_PREFIX: str = os.getenv("MONGODB_USER_DB_PREFIX", "hrhub")
+MONGODB_DB_NAME: str = os.getenv("MONGODB_DB_NAME", "")
+MONGODB_MASTER_DB: str = os.getenv("MONGODB_MASTER_DB", "")
+MONGODB_USER_DB_PREFIX: str = os.getenv("MONGODB_USER_DB_PREFIX", "")
 
 # Security & JWT
-SECRET_KEY: str = os.getenv("SECRET_KEY", "3f72e7090bf83ebaa08f5c7c094a20b6fb3a89584555b6748436dfb1793be0c8")
+SECRET_KEY: str = os.getenv("SECRET_KEY", "")
 JWT_ALGORITHM: str = os.getenv("JWT_ALGORITHM", "HS256")
 JWT_ISSUER: str = os.getenv("JWT_ISSUER", "hr-hub-backend")
 ACCESS_TOKEN_EXPIRE_DAYS: int = _get_int("ACCESS_TOKEN_EXPIRE_DAYS", 14)
